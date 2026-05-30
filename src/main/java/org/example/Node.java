@@ -11,10 +11,13 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class Node {
   private final int tcpPort;
   private final Set<Integer> knownPeers = ConcurrentHashMap.newKeySet();
+  private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
   public Node(final int tcpPort) {
     this.tcpPort = tcpPort;
@@ -28,14 +31,14 @@ public class Node {
       connectPeer(bootstrapPort);
     }
 
-    new Thread(this::startGossipSync).start();
+    executor.submit(this::startGossipSync);
   }
 
   private void startTcpServer() {
     try (ServerSocket serverSocket = new ServerSocket(tcpPort)) {
       while (true) {
         Socket socket = serverSocket.accept();
-        new Thread(() -> handleTcpSocket(socket)).start();
+        executor.submit(() -> handleTcpSocket(socket));
       }
     } catch (IOException e) {
       IO.println("TCP Server Error: " + e.getMessage());
@@ -45,24 +48,20 @@ public class Node {
   private void handleTcpSocket(final Socket socket) {
     try (BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream()));
          PrintWriter writer = new PrintWriter(socket.getOutputStream(), true)) {
-      String message;
-      while ((message = reader.readLine()) != null) {
-        IO.println("\n[Incoming Message]: " + message);
+      String message = reader.readLine();
 
-
-        if (message.startsWith("HANDSHAKE:")) {
-          int peerPort = Integer.parseInt(message.split(":")[1].trim());
-
-          if (peerPort != this.tcpPort) {
-            if (knownPeers.add(peerPort)) {
-              IO.println("\n[Discovery] Connected directly with Peer: " + peerPort);
-              writer.println("PEER_LIST:" + knownPeers.toString());
-            }
+      if (message.startsWith("HANDSHAKE:")) {
+        int peerPort = Integer.parseInt(message.split(":")[1].trim());
+        if (peerPort != this.tcpPort) {
+          if (knownPeers.add(peerPort)) {
+            IO.println("\n[Discovery] Connected directly with Peer: " + peerPort);
+            writer.println("PEER_LIST:" + knownPeers.toString());
           }
-        } else {
-          IO.println("\n[Message]: " + message);
         }
+      } else {
+        IO.println("\n[Message]: " +  message);
       }
+
     } catch (IOException e) {
       // Node diss-connect message
     }
@@ -76,11 +75,10 @@ public class Node {
       writer.println("HANDSHAKE:" + this.tcpPort);
       knownPeers.add(targetPort);
 
-      System.out.println("send handshake");
-
       String response = reader.readLine();
       if (response.startsWith("PEER_LIST:")) {
         String list = response.replace("PEER_LIST:[", "").replace("]", "");
+
         if (!list.isEmpty()) {
           for (String port : list.split(",")) {
             int peerPort = Integer.parseInt(port.trim());
@@ -113,5 +111,9 @@ public class Node {
         // Ignore
       }
     }
+  }
+
+  public String getKnownPeers() {
+    return this.knownPeers.toString();
   }
 }
