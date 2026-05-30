@@ -14,17 +14,21 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class Node {
+public class Node implements AutoCloseable {
   private final int tcpPort;
+  private ServerSocket serverSocket;
+
   private final Set<Integer> knownPeers = ConcurrentHashMap.newKeySet();
   private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+
+  private volatile boolean running = true;
 
   public Node(final int tcpPort) {
     this.tcpPort = tcpPort;
   }
 
   public void init(Integer bootstrapPort) {
-    IO.println("Starting Node on TCP Port: " + tcpPort);
+    IO.println("Starting Node on TCP Port: " + tcpPort + "\n");
     new Thread(this::startTcpServer).start();
 
     if (bootstrapPort != null) {
@@ -35,7 +39,8 @@ public class Node {
   }
 
   private void startTcpServer() {
-    try (ServerSocket serverSocket = new ServerSocket(tcpPort)) {
+    try {
+      this.serverSocket = new ServerSocket(tcpPort);
       while (true) {
         Socket socket = serverSocket.accept();
         executor.submit(() -> handleTcpSocket(socket));
@@ -58,6 +63,10 @@ public class Node {
             writer.println("PEER_LIST:" + knownPeers.toString());
           }
         }
+      } else if (message.startsWith("LEAVE:")) {
+        int peerPort = Integer.parseInt(message.split(":")[1].trim());
+        knownPeers.remove(peerPort);
+        IO.println("\n[Update] Peer " + peerPort + " left.");
       } else {
         IO.println("\n[Message]: " +  message);
       }
@@ -89,9 +98,9 @@ public class Node {
         }
       }
 
-      IO.println("[Discovery] Successfully bootstrapped! Current network peers: " + knownPeers);
+      IO.println("\n[Discovery] Successfully bootstrapped! Current network peers: " + knownPeers);
     } catch (IOException e) {
-      IO.println("[Discovery] Failed to connect to bootstrap peer on port" + targetPort);
+      IO.println("\n[Discovery] Failed to connect to bootstrap peer on port" + targetPort);
     }
   }
 
@@ -115,5 +124,37 @@ public class Node {
 
   public String getKnownPeers() {
     return this.knownPeers.toString();
+  }
+
+  @Override
+  public void close() throws Exception {
+    if (!running) {
+      return;
+    }
+
+    running = false;
+    IO.println("Shutting down P2P Node on port " + tcpPort + "...");
+
+    for (int peerPort : knownPeers) {
+      executor.submit(() -> {
+        try (Socket socket = new Socket("localhost", peerPort);
+             PrintWriter writer = new PrintWriter(socket.getOutputStream(), true)) {
+          writer.println("LEAVE:" + this.tcpPort);
+        } catch (IOException e) {
+          // Peer id offline
+        }
+      });
+    }
+
+    if (serverSocket != null && !serverSocket.isClosed()) {
+      try {
+        serverSocket.close();
+      } catch (IOException e) {
+        // Ignore
+      }
+    }
+
+    executor.shutdown();
+    IO.println("Node successfully closed.");
   }
 }
