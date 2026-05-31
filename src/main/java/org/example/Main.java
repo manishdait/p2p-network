@@ -1,19 +1,22 @@
 package org.example;
 
-import java.util.Scanner;
-
 public class Main {
   static void main(String[] args) throws Exception {
-    if (args.length < 1) {
-      IO.println("Please provide a TCP port number to run this node.");
-      return;
-    }
+    String host = System.getenv().getOrDefault("NODE_HOST", "localhost");
+    String port = System.getenv().getOrDefault("NODE_PORT", "8080");
+    String bootstrapAddress = System.getenv("BOOTSTRAP");
 
-    int tcpPort = Integer.parseInt(args[0]);
-    Integer bootstrapPort = args.length == 2? Integer.parseInt(args[1]) : null;
+    Node node = new Node(host, Integer.parseInt(port));
 
-    try (Node node = new Node(tcpPort)) {
-      new Thread(() -> node.init(bootstrapPort)).start();
-    }
+    Peer bootstrap = bootstrapAddress != null? Peer.fromString(bootstrapAddress) : null;
+    new Thread(() -> node.init(bootstrap)).start();
+
+    Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+      try {
+        node.close();
+      } catch (Exception e) {
+        e.printStackTrace();
+      }
+    }));
   }
 }
